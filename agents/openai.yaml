@@ -1,0 +1,4 @@
+interface:
+  display_name: "Claude 环境逐项维护"
+  short_description: "逐项检查 Claude 会话、项目和配置，按范围隔离缓存并自动复核"
+  default_prompt: "使用 $claude-env-care 运行只读清单，按编号核对每项证据，列出阻断项、待核实项和未检查范围。"

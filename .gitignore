@@ -1,0 +1,16 @@
+.DS_Store
+Thumbs.db
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+.claude/
+.codex/
+ClaudeBackups/
+*.log
+*.jsonl
+*.sqlite*
+*.zip
+reports/
+outputs/
