@@ -1,5 +1,6 @@
 """Reversible, local-only cache isolation. Nothing in the vault is auto-purged."""
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -12,7 +13,7 @@ import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from inventory import EXTRA_ROOTS, Stop, digest, inventory, process_state, safe
+from inventory import EXTRA_ROOTS, Stop, digest, inventory, process_state, safe, utf16_units
 from optimize import optimize_edit, settings_file, undo_optimize
 from work_guard import snapshot
 from settings_audit import MAX_BYTES, _load
@@ -148,6 +149,34 @@ def preview(layout, action, details):
     return {"action": action, **details, "approval": code}
 
 
+SHORT_STORAGE = "short-v1"
+WINDOWS_LIMIT = 248
+# Fixed-width placeholders for read-only preflight. Recheck real paths before moving.
+BATCH_SAMPLE = "20000101T000000Z-0000000000"
+
+
+def short_slot(index):
+    if not 0 <= index < 1000:
+        raise Stop("隔离批次项目数超出范围。")
+    return f"c{index:03d}"
+
+
+def receipt_path(batch, status):
+    return batch / ("checklist-" + status + ".json")
+
+
+def check_windows_paths(src, dst, suffix, *, restore=False):
+    lengths = {"source_units": utf16_units(src) + suffix, "target_units": utf16_units(dst) + suffix}
+    # A new batch must support both directions. Old batches only need a safe destination.
+    if lengths["target_units"] >= WINDOWS_LIMIT or (not restore and lengths["source_units"] >= WINDOWS_LIMIT):
+        raise Stop(f"Windows 最长路径原位置 {lengths['source_units']}、目标位置 {lengths['target_units']} "
+                   f"个 UTF-16 单元，达到 {WINDOWS_LIMIT} 的兼容上限，保留原件。")
+    # Longest bookkeeping name in a new batch, including the subsequent restore receipt.
+    if not restore and utf16_units(receipt_path(dst.parent, "quarantined")) >= WINDOWS_LIMIT:
+        raise Stop("Windows 批次验收记录路径过长，保留原件。")
+    return lengths
+
+
 def cache_plan(layout, groups, profile=None, only=None):
     groups = sorted(set(groups))
     if profile is not None and (profile not in layout.roots or groups != [layout.roots[profile][0]]):
@@ -157,6 +186,8 @@ def cache_plan(layout, groups, profile=None, only=None):
         raise Stop("逐项隔离需要提供有效的单个工作区与缓存项。")
     entries = {}
     skipped = {}
+    windows = layout.platform == "windows"
+    lengths = {}
     seen = set()
     for name, path in layout.targets().items():
         label, leaf = name.split("/", 1)
@@ -181,19 +212,31 @@ def cache_plan(layout, groups, profile=None, only=None):
             if not path.is_file() and not path.is_dir():
                 raise Stop("类型异常。")
             seen.add(path)
-            entries[name] = inventory(path)
+            if windows:
+                stats = {}
+                item = inventory(path, path_stats=stats)
+                target = layout.vault / BATCH_SAMPLE / short_slot(len(entries))
+                lengths[name] = check_windows_paths(path, target, stats["suffix_units"])
+                entries[name] = item
+            else:
+                entries[name] = inventory(path)
         except Stop as exc:
             skipped[name] = str(exc)
-        except OSError:
-            skipped[name] = "读取失败，可能正在使用。"
+        except OSError as exc:
+            if windows and (getattr(exc, "winerror", None) == 206 or exc.errno == errno.ENAMETOOLONG):
+                skipped[name] = "Windows 源路径或文件名过长，读取失败，保留原件。"
+            else:
+                skipped[name] = "读取失败，可能正在使用。"
     if "cli" in groups and layout.cli != layout.home / ".claude":
         skipped["cli"] = "自定义配置目录只读。"
     for label, (group, _) in layout.roots.items():
         if group in groups and (not profile or label == profile) and not layout.writable(label):
             skipped[label] = "自定义或重定向目录只读。"
-    return preview(layout, "clean", {"scope": groups, "profile": profile, "only": selected,
-                   "items": entries, "skipped": skipped,
-                   "bytes": sum(v["bytes"] for v in entries.values())})
+    details = {"scope": groups, "profile": profile, "only": selected,
+               "items": entries, "skipped": skipped, "bytes": sum(v["bytes"] for v in entries.values())}
+    if windows:
+        details.update(storage=SHORT_STORAGE, windows_paths=lengths)
+    return preview(layout, "clean", details)
 
 
 def write_manifest(batch, data):
@@ -274,31 +317,36 @@ def read_batch(layout, name):
     if action == "clean" and (not isinstance(plan["items"], dict) or
                              not set(plan["items"]).issubset(layout.targets())):
         raise Stop("清单含白名单外项目。")
+    if "storage" in plan and (action != "clean" or layout.platform != "windows"
+                              or plan["storage"] != SHORT_STORAGE):
+        raise Stop("无法识别隔离区格式，保留原件。")
     return batch, data
 
 
-def vault_item(batch, name):
-    return batch / fingerprint(name)
+def vault_item(batch, name, plan=None):
+    if plan is None or "storage" not in plan:
+        return batch / fingerprint(name)
+    if plan["storage"] != SHORT_STORAGE or name not in plan["items"]:
+        raise Stop("无法核对隔离项目。")
+    # Always index the entire original plan, even after a partially completed restore.
+    return batch / short_slot(sorted(plan["items"]).index(name))
 
 
-def transfer(layout, batch, entries, restore):
+def transfer(layout, batch, entries, restore, plan):
     targets = layout.targets()
     checks = []
     for name, expected in entries.items():
-        src, dst = targets[name], vault_item(batch, name)
+        src, dst = targets[name], vault_item(batch, name, plan)
         layout.guard_target(name, src)
         if restore:
             src, dst = dst, src
-        if safe(dst).exists() or not safe(dst.parent).is_dir() or inventory(src) != expected:
+        stats = {} if layout.platform == "windows" else None
+        if safe(dst).exists() or not safe(dst.parent).is_dir() or inventory(src, path_stats=stats) != expected:
             raise Stop("源内容变化或目标已存在，拒绝覆盖。")
         if src.stat().st_dev != dst.parent.stat().st_dev:
             raise Stop("备份目录与源不在同一磁盘。")
-        if os.name == "nt":
-            def too_long(path):
-                return len(str(path).encode("utf-16-le", "surrogatepass")) // 2 >= 248
-            if too_long(dst) or (src.is_dir() and any(
-                    too_long(dst / p.relative_to(src)) for p in src.rglob("*"))):
-                raise Stop("目标路径可能超过 Windows 兼容长度。")
+        if stats is not None:
+            check_windows_paths(src, dst, stats["suffix_units"], restore=restore)
         checks.append((src, dst, expected))
     idle(layout)
     done = []
@@ -335,7 +383,7 @@ def clean(layout, groups, approval, profile=None, only=None):
         check_token(approval, cache_plan(layout, groups, profile, only))
         batch, state = begin(layout, plan)
         with recoverable(batch):
-            transfer(layout, batch, plan["items"], False)
+            transfer(layout, batch, plan["items"], False, plan)
             return finish(layout, batch, state, "quarantined")
 
 
@@ -429,7 +477,7 @@ def verify(layout, name, work=False):
         report["items"]["settings"] = {plan["before"]: "original", plan["after"]: "configured"}.get(current, "changed")
     else:
         for key, expected in plan["items"].items():
-            saved = safe(vault_item(batch, key))
+            saved = safe(vault_item(batch, key, plan))
             active = safe(layout.targets()[key])
             if saved.exists():
                 if inventory(saved) != expected:
@@ -478,5 +526,5 @@ def restore(layout, name, approval):
             if statuses - {"quarantined", "original"}:
                 raise Stop("目标已重建、缺失或校验不符，原件留在隔离区，未覆盖。")
             todo = {k: previous["items"][k] for k, v in report["items"].items() if v == "quarantined"}
-            transfer(layout, batch, todo, True)
+            transfer(layout, batch, todo, True, previous)
         return finish(layout, batch, state, "restored", baseline)

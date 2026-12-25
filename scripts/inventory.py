@@ -58,13 +58,17 @@ def digest(path):
     return h.hexdigest()
 
 
-def inventory(path):
+def utf16_units(value):
+    return len(str(value).encode("utf-16-le", "surrogatepass")) // 2
+
+
+def inventory(path, *, path_stats=None):
     """Hash relative names, entry kinds and data. No links, mounts or special files."""
     safe(path)
     device = path.lstat().st_dev
     result = hashlib.sha256()
     pending = [path]
-    files = size = 0
+    files = size = longest = 0
     while pending:
         node = pending.pop()
         if (node.name.casefold() in PROTECTED_NAMES or
@@ -84,8 +88,14 @@ def inventory(path):
             size += info.st_size
         else:
             raise Stop("发现硬链接或特殊文件。")
-        entry = [node.relative_to(path).as_posix(), content]
+        relative = node.relative_to(path).as_posix()
+        if path_stats is not None and node != path:
+            # Include the separator between the new root and this relative path.
+            longest = max(longest, 1 + utf16_units(relative))
+        entry = [relative, content]
         result.update(json.dumps(entry, ensure_ascii=True).encode("ascii") + b"\n")
+    if path_stats is not None:
+        path_stats["suffix_units"] = longest
     return {"files": files, "bytes": size, "sha256": result.hexdigest()}
 
 

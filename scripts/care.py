@@ -32,6 +32,7 @@ def audit(layout, project):
         "protected": protected_summary(layout),
         "cache_bytes": cache["bytes"], "cache_files": {
             k: v["files"] for k, v in cache["items"].items()},
+        **({"windows_paths": cache["windows_paths"]} if "windows_paths" in cache else {}),
         "skipped": cache["skipped"],
     }
 
@@ -46,6 +47,7 @@ def handover(layout):
 
 def run():
     parser = argparse.ArgumentParser(description="Claude 本地环境检查、缓存隔离与恢复")
+    parser.add_argument("--version", action="version", version="claude-env-care 3.0.1")
     sub = parser.add_subparsers(dest="action")
     guide = sub.add_parser("checklist", help="逐项检查并给出证据、结论和下一步")
     guide.add_argument("--batch", help="复核此前的维护批次")

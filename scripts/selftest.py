@@ -281,9 +281,9 @@ class CareTests(unittest.TestCase):
 
 def load_tests(loader, tests, pattern):
     import test_maintenance, test_gateway_audit, test_handover, test_work_guard
-    import test_checklist, test_inspections
+    import test_checklist, test_inspections, test_windows_paths
     for module in (test_maintenance, test_gateway_audit, test_handover, test_work_guard,
-                   test_inspections, test_checklist):
+                   test_inspections, test_checklist, test_windows_paths):
         tests.addTests(loader.loadTestsFromModule(module))
     return tests
 

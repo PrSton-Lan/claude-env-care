@@ -1,5 +1,7 @@
 ---
 name: claude-env-care
+metadata:
+  version: "3.0.1"
 description: "按固定清单逐项检查 macOS、Windows 上的 Claude Desktop、Claude-3p 与 Claude Code。在清理缓存、优化配置、交接或恢复时自动核验会话、附件、项目、网关和设置，记录逐项结果并阻止漏检写入。"
 ---
 
@@ -7,19 +9,17 @@ description: "按固定清单逐项检查 macOS、Windows 上的 Claude Desktop�
 
 ## 第一步，直接运行清单
 
-默认只读。用当前桌面用户和原生 Python 3.9+，无需第三方包。先在本技能目录执行下列一组命令。若技能安装在其他位置，使用本文件所在目录。用户指定了外部论文或工程目录时，给每条清单和维护命令都追加 `--project "项目绝对路径"`。一次核对一个项目。
+默认只读。用当前桌面用户和原生 Python 3.9+，无需第三方包。以当前加载的 `SKILL.md` 所在目录为工作目录，确认其中有 `scripts/care.py`。WorkBuddy 使用它提供的技能目录，不假定安装在 Codex 下。更新后先用 `care.py --version` 核对版本为 3.0.1。用户指定外部项目时，每条清单和维护命令都追加 `--project "项目绝对路径"`，一次核对一个项目。
 
 macOS
 
 ```sh
-cd "$HOME/.codex/skills/claude-env-care"
 python3 -I -B scripts/care.py checklist --text
 ```
 
 Windows PowerShell
 
 ```powershell
-Set-Location -LiteralPath "$HOME\.codex\skills\claude-env-care"
 py -3 -I -B scripts\care.py checklist --text
 ```
 
@@ -51,6 +51,12 @@ Windows 没有 py 时，用已确认的 Python 3.9+ 替换 `py -3`。其他代�
 | `restore --batch 批次号` | 预览恢复本批原件或配置 |
 
 `--scope`、`--area` 和 `--only` 各自可以重复。省略 `--profile` 会覆盖该范围下所有已识别的安装位置。指定单个子项必须同时给出工作区。按症状选最小范围，保留正常的自定义配置。优化只撤销选定的用户级环境覆盖，让客户端重新按实际来源取值。不要把恢复默认值当成对所有模型有效的性能优化。
+
+### Windows 长路径和旧批次
+
+1. 上次操作中断时，先用 `batches` 和 `verify --batch 批次号 --work` 核对已移动的项目。已隔离的项目不要重做。若曾手动移到批次外，保留原件并单独报告，不纳入自动恢复。
+2. 如果只剩 `Code Cache`，用 `audit` 确认工作区，带原范围、实际 `--profile` 和 `--only "Code Cache"` 重新预览。不要沿用旧预览码。多个工作区都匹配且无法确定目标时先确认。
+3. 检查 P04 和 `windows_paths` 中的源、目标长度。新批次使用四位短目录。任一路径达到 248 个 UTF-16 单元时保留该项，查看 `skipped_reasons`。不得另写脚本把缓存移到批次外，也不要修改系统长路径策略。
 
 ## 第四步，执行并交付
 

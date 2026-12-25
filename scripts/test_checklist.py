@@ -112,6 +112,39 @@ class ChecklistTests(unittest.TestCase):
         self.assertIn("P05",self.run_step(approve=code)["blocked"])
         self.assertTrue(self.cache.exists())
 
+    def test_windows_cache_preview_and_receipts(self):
+        from test_windows_paths import suffix
+        self.layout = inventory.Layout(self.home, "windows", {
+            "APPDATA": str(self.home / "AppData/Roaming"), "LOCALAPPDATA": str(self.home / "AppData/Local")})
+        profile = "roaming-gateway"
+        root = self.layout.roots[profile][1]
+        put(root / "config.json", b"{}")
+        slot = self.layout.vault / "20000101T000000Z-0123456789" / "c000"
+        key = profile + "/Code Cache"
+        item = put(root / "Code Cache" / suffix(slot, 223), b"cache")
+        other = put(root / "GPUCache" / suffix(slot, 248), b"preserve")
+        self.args.update(profile=profile, only=["Code Cache"])
+        blocked = self.run_step(only=["Code Cache", "GPUCache"])
+        self.assertIn("P04", blocked["blocked"])
+        self.assertNotIn("approval", blocked)
+        self.assertIn("248", blocked["scope"]["skipped_reasons"][profile + "/GPUCache"])
+        self.assertFalse(self.layout.vault.exists())
+        preview = self.run_step()
+        self.assertEqual(preview["blocked"], [])
+        self.assertEqual(preview["scope"]["windows_paths"][key]["target_units"], 223)
+        self.assertIn("223", c.render(preview))
+        self.check_private(c.render(preview))
+        done = self.run_step(approve=preview["approval"])
+        self.assertEqual(done["blocked"], [])
+        self.assertEqual(done["scope"]["items"], {key: "quarantined"})
+        self.assertFalse(item.exists())
+        batch = done["batch"]
+        self.assertEqual(self.run_step(action="checklist", batch=batch)["blocked"], [])
+        self.assertEqual(self.apply_step(action="restore", batch=batch)["blocked"], [])
+        self.assertEqual(item.read_bytes(), b"cache")
+        self.assertEqual(other.read_bytes(), b"preserve")
+        self.assertEqual(self.transcript.read_bytes(), b"private-data")
+
     def test_batch_recheck_and_restore(self):
         r = self.apply_step()
         self.assertEqual(r["blocked"],[])

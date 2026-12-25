@@ -12,7 +12,7 @@ from settings_audit import _load
 from work_guard import snapshot, project_snapshot
 
 SCHEMA = 3
-MIN_TESTS = 92
+MIN_TESTS = 103
 LABEL = {"PASS": "通过", "REVIEW": "待核实", "BLOCK": "阻断", "NA": "不适用或未检查"}
 INSPECT = tuple("A%02d" % n for n in range(1, 21))
 FIRST = {"S01": "本机临时目录自检", "S02": "Claude 进程状态"}
@@ -118,8 +118,12 @@ def capture(layout, project, audit_fn, handover_fn, test_result):
 
 def describe(action, plan):
     if action == "clean":
-        return {"targets": sorted(plan["items"]), "skipped": sorted(plan["skipped"]),
-                "bytes": plan["bytes"]}
+        details = {"targets": sorted(plan["items"]), "skipped": sorted(plan["skipped"]),
+                   "bytes": plan["bytes"]}
+        if "windows_paths" in plan:
+            details.update(storage=plan["storage"], windows_paths=plan["windows_paths"],
+                           skipped_reasons=plan["skipped"])
+        return details
     if action == "optimize":
         return {"fields": plan["fields"], "keep_provider": plan["keep_provider"]}
     if action == "retain":
@@ -133,9 +137,13 @@ def target_row(action, plan, args):
         skipped = len(plan["skipped"])
         missing = set(args.only or []) - {k.split("/", 1)[1] for k in keys}
         if not keys or missing:
-            return row("P04", "BLOCK", "指定缓存为空或部分指定项不可用。", "核对工作区和跳过原因，不扩大范围。")
+            return row("P04", "BLOCK", "指定缓存为空或部分指定项不可用。", "核对工作区和跳过原因，保留原件，不手动搬移。")
+        path_note = ""
+        if plan.get("windows_paths"):
+            longest = max(p["target_units"] for p in plan["windows_paths"].values())
+            path_note = f"Windows 短目录已启用，最长隔离路径为 {longest} 个 UTF-16 单元。"
         return row("P04", "REVIEW" if skipped else "PASS",
-                   f"拟隔离 {len(keys)} 项，{plan['bytes']} 字节，跳过 {skipped} 项。",
+                   f"拟隔离 {len(keys)} 项，{plan['bytes']} 字节，跳过 {skipped} 项。" + path_note,
                    "逐项核对 targets，只执行授权范围。")
     if action == "restore":
         states = set(plan["items"].values())
@@ -220,7 +228,7 @@ def store_receipt(layout, batch, expected, before, pre_rows, result):
     folder, state = ops.read_batch(layout, batch)
     if state["status"] != expected:
         raise Stop("批次状态在写入验收记录前发生变化。")
-    path = safe(folder / ("checklist-" + expected + ".json"))
+    path = safe(ops.receipt_path(folder, expected))
     record = {"version": SCHEMA, "batch": batch, "status": expected, "before": before,
               "preflight": pre_rows, "report": result}
     raw = json.dumps({"record":record, "digest":ops.fingerprint(record)}, ensure_ascii=False,
@@ -236,7 +244,7 @@ def store_receipt(layout, batch, expected, before, pre_rows, result):
 def previous(layout, batch):
     folder, state = ops.read_batch(layout, batch)
     status = state["status"]
-    path = safe(folder / ("checklist-" + status + ".json"))
+    path = safe(ops.receipt_path(folder, status))
     if not path.exists() or status == "pending":
         return status, None, row("V05", "REVIEW" if status != "pending" else "BLOCK",
                                  "缺少逐项记录或操作曾中断。", "保留原件，用 verify --work 核对批次。")

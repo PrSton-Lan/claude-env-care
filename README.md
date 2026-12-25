@@ -13,7 +13,15 @@
 
 ## 快速开始
 
-需要 Git 和 Python 3.9 或更新版本，使用当前桌面用户运行。只依赖 Python 标准库。已有同名技能时请先保留自己的修改，避免覆盖。
+需要 Python 3.9 或更新版本，使用当前桌面用户运行。只依赖 Python 标准库。已有同名技能时请先保留自己的修改，避免覆盖。
+
+### WorkBuddy
+
+下载 [v3.0.1 技能包](https://github.com/PrSton-Lan/claude-env-care/releases/download/v3.0.1/claude-env-care-workbuddy-v3.0.1.zip)，在 WorkBuddy 的「技能 → 添加技能 → 上传技能」中导入。重新加载技能后，在新会话中发送下面这句话。
+
+> 使用 claude-env-care，先运行 care.py --version 确认版本为 3.0.1，再只读检查已有批次和缓存。若 Code Cache 仍在原位，列出工作区、预览的最长隔离路径和跳过原因，暂不移动文件。
+
+Windows 新批次用四位编号替代 64 位目录名，每条缓存隔离路径缩短 60 个 UTF-16 单元。预览时检查隔离和恢复两条路径，达到 248 个单元就保留该项。旧批次仍可用新版复核和恢复。若上次操作中断，先运行 `batches` 和 `verify --batch 批次号 --work`，只对尚未处理的缓存重新预览。手动移到批次外的文件需另行核对。
 
 ### macOS
 
